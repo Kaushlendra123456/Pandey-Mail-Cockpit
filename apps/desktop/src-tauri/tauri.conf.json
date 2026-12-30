@@ -1,0 +1,21 @@
+{
+  "build": {
+    "beforeDevCommand": "npm run dev --workspace=apps/web",
+    "devPath": "http://localhost:3000",
+    "distDir": "../../web/out"
+  },
+  "package": {
+    "productName": "Pandey Mail Cockpit",
+    "version": "1.0.0"
+  },
+  "tauri": {
+    "windows": [
+      {
+        "title": "Pandey Mail Cockpit",
+        "width": 1400,
+        "height": 880,
+        "resizable": true
+      }
+    ]
+  }
+}
