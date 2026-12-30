@@ -196,21 +196,42 @@ function cleanEmailBody(raw) {
     .trim();
 }
 
-function extractTextPart(payload) {
-  if (!payload) return '';
-  if (payload.mimeType === 'text/plain' && payload.body?.data) {
-    return decodeBody(payload.body.data);
-  }
-  if (payload.parts && Array.isArray(payload.parts)) {
-    for (const part of payload.parts) {
-      const found = extractTextPart(part);
-      if (found) return found;
+// Extracts BOTH text/plain (for AI/preview) and text/html (for images & rich emails)
+function extractEmailBodies(payload) {
+  let plain = '';
+  let html = '';
+
+  function walk(part) {
+    if (!part) return;
+    const mimeType = (part.mimeType || '').toLowerCase();
+    const data = part.body?.data;
+
+    if (mimeType === 'text/plain' && data && !plain) {
+      plain = decodeBody(data);
+    } else if (mimeType === 'text/html' && data && !html) {
+      html = decodeBody(data);
+    }
+
+    if (Array.isArray(part.parts)) {
+      for (const child of part.parts) {
+        walk(child);
+      }
     }
   }
-  if (payload.body?.data) {
-    return decodeBody(payload.body.data);
+
+  walk(payload);
+
+  // Fallback if top-level body has data directly
+  if (!plain && !html && payload?.body?.data) {
+    const raw = decodeBody(payload.body.data);
+    if ((payload.mimeType || '').toLowerCase() === 'text/html') {
+      html = raw;
+    } else {
+      plain = raw;
+    }
   }
-  return '';
+
+  return { plain, html };
 }
 
 function getHeader(headers = [], name) {
@@ -278,6 +299,7 @@ const DEMO_EMAILS = [
     subject: 'Welcome to Pandey Mail Cockpit — Live Demo Inbox',
     preview: 'This is a safe demo inbox. Click "+ Add Account" to connect your own Gmail securely with session isolation.',
     body: 'Hi there!\n\nWelcome to Pandey Mail Cockpit. You are currently viewing the isolated Demo Mode so no real user emails are ever exposed.\n\nTry out:\n• AI Thread Summary & Action Items\n• Tone-aware AI Replies (Professional, Friendly, Short)\n• Gmail-style Floating Compose with AI drafting\n\nWhen you are ready, click your Account menu → Add Account to connect your own Gmail.',
+    bodyHtml: '',
     time: '10:15 AM',
     timestamp: Date.now() - 1000 * 60 * 10,
     unread: true,
@@ -301,6 +323,7 @@ const DEMO_EMAILS = [
     subject: 'How Session Isolation Protects Your Privacy',
     preview: 'Every visitor receives their own signed HttpOnly session cookie.',
     body: 'Hello!\n\nIn this release, connected Gmail accounts are strictly scoped to your browser session ID.\nOther visitors on the live site will only see this Demo Inbox — never your personal emails.\n\nBest regards,\nPandey Mail Cockpit',
+    bodyHtml: '',
     time: '09:40 AM',
     timestamp: Date.now() - 1000 * 60 * 60,
     unread: false,
@@ -450,8 +473,8 @@ async function fetchEmailsForAccount(email, tokens, maxResults = 25) {
       const dateRaw = getHeader(headers, 'Date');
       const timestamp = Number(msg.data.internalDate) || (dateRaw ? new Date(dateRaw).getTime() : Date.now());
 
-      const rawBody = extractTextPart(msg.data.payload);
-      const cleanBody = cleanEmailBody(rawBody || msg.data.snippet || '');
+      const { plain, html } = extractEmailBodies(msg.data.payload);
+      const cleanBody = cleanEmailBody(plain || html || msg.data.snippet || '');
       const cleanSnippet = cleanEmailBody(msg.data.snippet || '');
 
       const labelIds = msg.data.labelIds || [];
@@ -518,6 +541,7 @@ async function fetchEmailsForAccount(email, tokens, maxResults = 25) {
         subject,
         preview: cleanSnippet,
         body: cleanBody,
+        bodyHtml: html || '',
         time: new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         timestamp,
         unread: isUnread,
@@ -708,8 +732,7 @@ app.get('/api/access-requests', async (req, res) => {
   }
 });
 
-
-// 10. Health Check (for Render / UptimeRobot)
+// 11. Health Check (for Render / UptimeRobot)
 app.get('/health', (req, res) => {
   res.json({ status: 'ok', service: 'Pandey Mail Cockpit Backend' });
 });

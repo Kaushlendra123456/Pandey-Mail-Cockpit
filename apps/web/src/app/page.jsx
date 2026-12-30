@@ -26,6 +26,104 @@ const SIGNATURES = {
   work: '\nBest,\nKaushlendra\nPandey Universe'
 };
 
+// Sandboxed HTML + Images Viewer (renders newsletters/banners cleanly like Gmail)
+function EmailHtmlViewer({ html, plainText, isDark, bgCard, bodySizeClass }) {
+  const iframeRef = useRef(null);
+  const [iframeHeight, setIframeHeight] = useState(260);
+
+  useEffect(() => {
+    const iframe = iframeRef.current;
+    if (!iframe || !html) return;
+
+    const resize = () => {
+      try {
+        const doc = iframe.contentDocument || iframe.contentWindow?.document;
+        if (!doc) return;
+        const height = Math.max(
+          doc.documentElement?.scrollHeight || 0,
+          doc.body?.scrollHeight || 0,
+          160
+        );
+        setIframeHeight(height + 24);
+      } catch {
+        // cross-origin guard
+      }
+    };
+
+    const handleLoad = () => {
+      resize();
+      try {
+        const doc = iframe.contentDocument || iframe.contentWindow?.document;
+        const imgs = doc?.querySelectorAll('img') || [];
+        imgs.forEach((img) => {
+          img.addEventListener('load', resize);
+          img.addEventListener('error', resize);
+        });
+      } catch {
+        // ignore
+      }
+      setTimeout(resize, 400);
+      setTimeout(resize, 1200);
+    };
+
+    iframe.addEventListener('load', handleLoad);
+    return () => iframe.removeEventListener('load', handleLoad);
+  }, [html]);
+
+  if (!html) {
+    return (
+      <div className={`p-4 md:p-5 rounded-2xl border ${bgCard} whitespace-pre-line break-words ${bodySizeClass}`}>
+        {plainText}
+      </div>
+    );
+  }
+
+  const srcDoc = `<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <base target="_blank" />
+    <style>
+      body {
+        margin: 0;
+        padding: 16px;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+        font-size: 14px;
+        line-height: 1.5;
+        background: #ffffff;
+        color: #18181b;
+        word-wrap: break-word;
+        overflow-wrap: break-word;
+      }
+      img {
+        max-width: 100% !important;
+        height: auto !important;
+      }
+      table {
+        max-width: 100% !important;
+      }
+      a {
+        color: #4f46e5;
+      }
+    </style>
+  </head>
+  <body>${html}</body>
+</html>`;
+
+  return (
+    <div className={`rounded-2xl border overflow-hidden ${isDark ? 'border-zinc-800 bg-white' : 'border-zinc-200 bg-white'}`}>
+      <iframe
+        ref={iframeRef}
+        title="Email Content"
+        srcDoc={srcDoc}
+        sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
+        style={{ width: '100%', height: `${iframeHeight}px`, border: '0', display: 'block' }}
+      />
+    </div>
+  );
+}
+
 export default function MailCockpit() {
   const [accounts, setAccounts] = useState([]);
   const [emails, setEmails] = useState([]);
@@ -466,6 +564,7 @@ export default function MailCockpit() {
           subject: replySubject,
           preview: replyText.slice(0, 120),
           body: replyText,
+          bodyHtml: '',
           time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
           timestamp: Date.now(),
           unread: false,
@@ -986,9 +1085,13 @@ export default function MailCockpit() {
                       </div>
                     )}
 
-                    <div className={`p-4 md:p-5 rounded-2xl border ${bgCard} whitespace-pre-line break-words ${bodySizeClass}`}>
-                      {selectedEmail.body}
-                    </div>
+                    <EmailHtmlViewer
+                      html={selectedEmail.bodyHtml}
+                      plainText={selectedEmail.body}
+                      isDark={isDark}
+                      bgCard={bgCard}
+                      bodySizeClass={bodySizeClass}
+                    />
 
                     {prefs.showSuggestions && (
                       <div className="flex flex-wrap items-center justify-between gap-2">
