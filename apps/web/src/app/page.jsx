@@ -124,6 +124,30 @@ function EmailHtmlViewer({ html, plainText, isDark, bgCard, bodySizeClass }) {
   );
 }
 
+// Gmail-style Skeleton Loader for Email List
+function EmailSkeletonList({ isDark }) {
+  const cardBg = isDark ? 'bg-zinc-900/60 border-zinc-800/70' : 'bg-white border-zinc-200';
+  const barBg = isDark ? 'bg-zinc-800' : 'bg-zinc-200';
+  return (
+    <div className="space-y-2">
+      {[1, 2, 3, 4, 5].map((i) => (
+        <div key={i} className={`p-3.5 rounded-2xl border ${cardBg} animate-pulse space-y-2.5`}>
+          <div className="flex items-center justify-between">
+            <div className={`h-3 w-28 rounded ${barBg}`} />
+            <div className={`h-2.5 w-10 rounded ${barBg}`} />
+          </div>
+          <div className={`h-3.5 w-3/4 rounded ${barBg}`} />
+          <div className={`h-2.5 w-full rounded ${barBg}`} />
+          <div className="flex gap-1.5 pt-1">
+            <div className={`h-4 w-14 rounded-full ${barBg}`} />
+            <div className={`h-4 w-12 rounded-full ${barBg}`} />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export default function MailCockpit() {
   const [accounts, setAccounts] = useState([]);
   const [emails, setEmails] = useState([]);
@@ -131,6 +155,11 @@ export default function MailCockpit() {
   const [activeFolder, setActiveFolder] = useState('all');
   const [selectedEmail, setSelectedEmail] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
+
+  // Loading & Cold-Start States
+  const [isLoadingEmails, setIsLoadingEmails] = useState(true);
+  const [loadingSeconds, setLoadingSeconds] = useState(0);
+  const [fetchError, setFetchError] = useState(false);
 
   // Mobile Navigation States
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -182,6 +211,7 @@ export default function MailCockpit() {
 
   const dropdownRef = useRef(null);
   const searchInputRef = useRef(null);
+  const retryTimerRef = useRef(null);
   const isDark = theme === 'dark';
 
   const showNotice = (msg, undoAction = null) => {
@@ -189,6 +219,25 @@ export default function MailCockpit() {
     setToast({ msg, undoAction });
     toastTimerRef.current = setTimeout(() => setToast(null), undoAction ? 6000 : 3500);
   };
+
+  // Track elapsed loading time for friendly cold-start messages
+  useEffect(() => {
+    if (!isLoadingEmails) {
+      setLoadingSeconds(0);
+      return;
+    }
+    const timer = setInterval(() => {
+      setLoadingSeconds(prev => prev + 1);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [isLoadingEmails]);
+
+  const loadingStatusText =
+    loadingSeconds >= 12
+      ? 'Still starting up the server (free tier cold start). Fetching your emails…'
+      : loadingSeconds >= 4
+      ? 'Waking up secure mail server… please wait a few seconds.'
+      : 'Fetching your emails…';
 
   const handleRequestAccess = async (e) => {
     e.preventDefault();
@@ -219,17 +268,31 @@ export default function MailCockpit() {
     }
   };
 
-  const fetchAccounts = () => {
+  const fetchAccounts = (retryCount = 0) => {
     fetch(`${API_URL}/api/accounts`, { credentials: 'include' })
-      .then(res => res.json())
+      .then(res => {
+        if (!res.ok) throw new Error('accounts fetch failed');
+        return res.json();
+      })
       .then(data => setAccounts(Array.isArray(data) ? data : []))
-      .catch(() => console.log('Backend not reachable'));
+      .catch(() => {
+        if (retryCount < 2) {
+          setTimeout(() => fetchAccounts(retryCount + 1), 3500);
+        }
+      });
   };
 
-  const fetchEmails = (accountId = selectedAccount) => {
+  const fetchEmails = (accountId = selectedAccount, retryCount = 0) => {
+    if (retryCount === 0) {
+      setIsLoadingEmails(true);
+      setFetchError(false);
+    }
     const url = `${API_URL}/api/emails?accountId=${encodeURIComponent(accountId)}`;
     fetch(url, { credentials: 'include' })
-      .then(res => res.json())
+      .then(res => {
+        if (!res.ok) throw new Error('emails fetch failed');
+        return res.json();
+      })
       .then(data => {
         const list = Array.isArray(data) ? data : [];
         const enriched = list.map(e => ({
@@ -252,8 +315,19 @@ export default function MailCockpit() {
         setEmails(enriched);
         setSelectedEmail(enriched[0] || null);
         setSelectedIds([]);
+        setIsLoadingEmails(false);
+        setFetchError(false);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (retryCount < 2) {
+          retryTimerRef.current = setTimeout(() => {
+            fetchEmails(accountId, retryCount + 1);
+          }, 3500);
+        } else {
+          setIsLoadingEmails(false);
+          setFetchError(true);
+        }
+      });
   };
 
   useEffect(() => {
@@ -266,12 +340,19 @@ export default function MailCockpit() {
       if (savedFont) setFontSize(savedFont);
     } catch {}
 
+    // Immediate silent wake-up ping so Render starts waking up in parallel
+    fetch(`${API_URL}/health`).catch(() => {});
+
     const params = new URLSearchParams(window.location.search);
     if (params.get('connected') === 'gmail') {
       const acc = params.get('account');
       showNotice(acc ? `✅ Connected ${acc}!` : '✅ Gmail connected successfully!');
       window.history.replaceState({}, document.title, '/');
     }
+
+    return () => {
+      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+    };
   }, []);
 
   useEffect(() => {
@@ -801,7 +882,7 @@ export default function MailCockpit() {
           </button>
           <div className="flex items-center gap-3">
             <button onClick={() => { setShowSettings(true); setMobileMenuOpen(false); }} title="Settings" className="hover:text-violet-500"><Settings className="w-4 h-4 md:w-3.5 md:h-3.5" /></button>
-            <button onClick={() => { fetchEmails(selectedAccount); showNotice('Synced active account!'); setMobileMenuOpen(false); }} title="Sync Now" className="hover:text-violet-500"><RefreshCw className="w-4 h-4 md:w-3.5 md:h-3.5" /></button>
+            <button onClick={() => { fetchEmails(selectedAccount); showNotice('Synced active account!'); setMobileMenuOpen(false); }} title="Sync Now" className="hover:text-violet-500"><RefreshCw className={`w-4 h-4 md:w-3.5 md:h-3.5 ${isLoadingEmails ? 'animate-spin text-violet-400' : ''}`} /></button>
           </div>
         </div>
       </aside>
@@ -871,8 +952,17 @@ export default function MailCockpit() {
           {showBriefing && !mobileShowDetail && (
             <div className={`px-3 py-1.5 md:py-2 rounded-xl border flex items-center justify-between text-[11px] md:text-xs ${isDark ? 'bg-violet-950/30 border-violet-500/30 text-violet-200' : 'bg-violet-50 border-violet-200 text-violet-800'}`}>
               <span className="flex items-center gap-2 min-w-0">
-                <Sparkles className="w-3.5 h-3.5 text-violet-400 shrink-0" />
-                <span className="truncate"><strong>{unreadCount}</strong> unread • <strong>{urgentCount} urgent</strong> • {newsletterCount} newsletter(s)</span>
+                {isLoadingEmails ? (
+                  <Loader2 className="w-3.5 h-3.5 text-violet-400 animate-spin shrink-0" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                )}
+                <span className="truncate">
+                  {isLoadingEmails
+                    ? loadingStatusText
+                    : <><strong>{unreadCount}</strong> unread • <strong>{urgentCount} urgent</strong> • {newsletterCount} newsletter(s)</>
+                  }
+                </span>
               </span>
               <button onClick={() => setShowBriefing(false)} className={`${textMuted} hover:text-violet-500 shrink-0 ml-2`}><X className="w-3.5 h-3.5" /></button>
             </div>
@@ -900,7 +990,28 @@ export default function MailCockpit() {
             </div>
 
             <div className="flex-1 overflow-y-auto p-2.5 md:p-3 space-y-2 pb-20 md:pb-3">
-              {filteredEmails.length === 0 ? (
+              {isLoadingEmails ? (
+                <div className="space-y-3">
+                  <div className={`px-3 py-2.5 rounded-xl border ${isDark ? 'bg-violet-950/20 border-violet-500/30 text-violet-200' : 'bg-violet-50 border-violet-200 text-violet-800'} flex items-center gap-2.5 text-xs`}>
+                    <Loader2 className="w-4 h-4 text-violet-500 animate-spin shrink-0" />
+                    <span className="leading-snug">{loadingStatusText}</span>
+                  </div>
+                  <EmailSkeletonList isDark={isDark} />
+                </div>
+              ) : fetchError ? (
+                <div className="text-center py-12 px-4 space-y-3">
+                  <AlertCircle className="w-8 h-8 text-amber-500 mx-auto" />
+                  <p className={`text-xs ${textMuted}`}>
+                    Server is taking longer than expected to wake up. Please try again.
+                  </p>
+                  <button
+                    onClick={() => fetchEmails(selectedAccount, 0)}
+                    className="px-4 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" /> Retry Now
+                  </button>
+                </div>
+              ) : filteredEmails.length === 0 ? (
                 <div className="text-center py-12 space-y-2">
                   <p className={`text-xs ${textMuted}`}>No emails in this view.</p>
                   <button onClick={() => { setSearchQuery(''); setActiveFolder('all'); }} className="text-xs text-violet-500 hover:underline font-medium">
@@ -983,7 +1094,21 @@ export default function MailCockpit() {
 
           {/* Reading Pane (Full screen on mobile when email is tapped) */}
           <div className={`${mobileShowDetail ? 'flex' : 'hidden md:flex'} flex-1 flex-col overflow-hidden w-full`}>
-            {selectedEmail ? (
+            {isLoadingEmails ? (
+              <div className={`h-full flex flex-col items-center justify-center gap-3 p-6 text-center ${textMuted}`}>
+                <Loader2 className="w-7 h-7 text-violet-500 animate-spin" />
+                <div className="space-y-1">
+                  <p className={`text-sm font-medium ${isDark ? 'text-zinc-200' : 'text-zinc-800'}`}>
+                    {loadingStatusText}
+                  </p>
+                  {loadingSeconds >= 4 && (
+                    <p className="text-xs opacity-80">
+                      Render free tier sleeps when idle — waking up takes ~30–40 seconds.
+                    </p>
+                  )}
+                </div>
+              </div>
+            ) : selectedEmail ? (
               <>
                 <div className={`px-3 md:px-6 py-2 md:py-2.5 border-b ${borderCol} ${bgHeader} backdrop-blur-md flex items-center justify-between gap-2 shrink-0 z-10 overflow-x-auto`}>
                   <div className="flex items-center gap-1.5 md:gap-2 shrink-0">
